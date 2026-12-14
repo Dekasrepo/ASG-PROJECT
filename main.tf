@@ -222,9 +222,6 @@ resource "aws_launch_template" "web" {
     }
   }
 
-  lifecycle {
-    create_before_destroy = true
-  }
 }
 
 resource "aws_autoscaling_group" "web" {
