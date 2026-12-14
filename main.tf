@@ -23,7 +23,7 @@ data "aws_ami" "ubuntu" {
 }
 
 locals {
-  az_count = min(length(var.public_subnet_cidrs), length(data.aws_availability_zones.available.names))
+  az_count     = min(length(var.public_subnet_cidrs), length(data.aws_availability_zones.available.names))
   selected_azs = slice(data.aws_availability_zones.available.names, 0, local.az_count)
 }
 
@@ -221,7 +221,6 @@ resource "aws_launch_template" "web" {
       Environment = var.environment
     }
   }
-
 }
 
 resource "aws_autoscaling_group" "web" {
@@ -245,5 +244,4 @@ resource "aws_autoscaling_group" "web" {
     value               = var.environment
     propagate_at_launch = true
   }
-
 }
