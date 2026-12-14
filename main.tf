@@ -1,117 +1,95 @@
-
-#Create a vpc
-resource "aws_vpc" "main_vpc" {
-  cidr_block = "10.0.0.0/16"
+data "aws_availability_zones" "available" {
+  state = "available"
 }
 
-#Create public subnet 1
-resource "aws_subnet" "public_subnet_1" {
-  vpc_id                  = aws_vpc.main_vpc.id
-  cidr_block              = "10.0.0.0/24"
+data "aws_ami" "ubuntu" {
+  most_recent = true
+  owners      = ["099720109477"]
+
+  filter {
+    name   = "name"
+    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"]
+  }
+
+  filter {
+    name   = "architecture"
+    values = ["x86_64"]
+  }
+
+  filter {
+    name   = "virtualization-type"
+    values = ["hvm"]
+  }
+}
+
+locals {
+  az_count = min(length(var.public_subnet_cidrs), length(data.aws_availability_zones.available.names))
+  selected_azs = slice(data.aws_availability_zones.available.names, 0, local.az_count)
+}
+
+resource "aws_vpc" "main" {
+  cidr_block           = var.vpc_cidr
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = {
+    Name        = "${var.project_name}-vpc"
+    Environment = var.environment
+  }
+}
+
+resource "aws_internet_gateway" "main" {
+  vpc_id = aws_vpc.main.id
+
+  tags = {
+    Name = "${var.project_name}-igw"
+  }
+}
+
+resource "aws_subnet" "public" {
+  count                   = local.az_count
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = var.public_subnet_cidrs[count.index]
+  availability_zone       = local.selected_azs[count.index]
   map_public_ip_on_launch = true
-  availability_zone       = "eu-west-3a"
 
   tags = {
-    Name = "public_subnet_1"
+    Name        = "${var.project_name}-public-${local.selected_azs[count.index]}"
+    Environment = var.environment
+    Tier        = "public"
   }
 }
 
-#Create public subnet 2
-resource "aws_subnet" "public_subnet_2" {
-  vpc_id                  = aws_vpc.main_vpc.id
-  cidr_block              = "10.0.1.0/24"
-  map_public_ip_on_launch = true
-  availability_zone       = "eu-west-3b"
-
-  tags = {
-    Name = "public_subnet_2"
-  }
-
-}
-
-#Create public subnet 3
-resource "aws_subnet" "public_subnet_3" {
-  vpc_id                  = aws_vpc.main_vpc.id
-  cidr_block              = "10.0.2.0/24"
-  map_public_ip_on_launch = true
-  availability_zone       = "eu-west-3c"
-
-  tags = {
-    Name = "public_subnet_3"
-  }
-}
-
-
-#create an internet gateway 
-resource "aws_internet_gateway" "igw" {
-  vpc_id = aws_vpc.main_vpc.id
-
-  tags = {
-    Name = "igw"
-  }
-}
-
-#Create a route table, edit routes and associate to internet gateway
-resource "aws_route_table" "route" {
-  vpc_id = aws_vpc.main_vpc.id
+resource "aws_route_table" "public" {
+  vpc_id = aws_vpc.main.id
 
   route {
     cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.igw.id
+    gateway_id = aws_internet_gateway.main.id
   }
 
+  tags = {
+    Name = "${var.project_name}-public-rt"
+  }
 }
 
-# Associate route table to public subnets - For demo purposes
-resource "aws_route_table_association" "public_subnet_1_assoc" {
-  subnet_id      = aws_subnet.public_subnet_1.id
-  route_table_id = aws_route_table.route.id
+resource "aws_route_table_association" "public" {
+  count          = local.az_count
+  subnet_id      = aws_subnet.public[count.index].id
+  route_table_id = aws_route_table.public.id
 }
 
-resource "aws_route_table_association" "public_subnet_2_assoc" {
-  subnet_id      = aws_subnet.public_subnet_2.id
-  route_table_id = aws_route_table.route.id
-}
-
-resource "aws_route_table_association" "public_subnet_3_assoc" {
-  subnet_id      = aws_subnet.public_subnet_3.id
-  route_table_id = aws_route_table.route.id
-}
-
-#create security group for load balancer
-resource "aws_security_group" "alb_sg" {
-  name        = "alb_sg"
-  description = "allow inbound traffic to alb"
-  vpc_id      = aws_vpc.main_vpc.id
-
+resource "aws_security_group" "alb" {
+  name        = "${var.project_name}-alb"
+  description = "Allow public HTTP traffic to the Application Load Balancer"
+  vpc_id      = aws_vpc.main.id
 
   ingress {
+    description = "HTTP from the internet (demo; add HTTPS for real workloads)"
     from_port   = 80
     to_port     = 80
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"] #open to the internet
-  }
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"] #Allow outbound traffic
-  }
-  tags = {
-    Name = "ALB_SG"
-  }
-
-}
-
-# Security Group for Auto Scaling Group
-resource "aws_security_group" "asg_sg" {
-  vpc_id = aws_vpc.main_vpc.id
-
-  ingress {
-    from_port       = 80
-    to_port         = 80
-    protocol        = "tcp"
-    security_groups = [aws_security_group.alb_sg.id] # Allow traffic from ALB
+    cidr_blocks = ["0.0.0.0/0"]
   }
 
   egress {
@@ -122,28 +100,21 @@ resource "aws_security_group" "asg_sg" {
   }
 
   tags = {
-    Name = "ASG-SG"
+    Name = "${var.project_name}-alb-sg"
   }
 }
 
-#Create security group for EC2 instance
-resource "aws_security_group" "ec2_sg" {
-  name        = "ec2_sg"
-  description = "allow ssh access to ec2"
-  vpc_id      = aws_vpc.main_vpc.id
-
+resource "aws_security_group" "instances" {
+  name        = "${var.project_name}-instances"
+  description = "Allow web traffic only from the ALB security group"
+  vpc_id      = aws_vpc.main.id
 
   ingress {
+    description     = "HTTP from the ALB"
     from_port       = 80
     to_port         = 80
     protocol        = "tcp"
-    security_groups = [aws_security_group.alb_sg.id] #Allow traffic from ALB
-  }
-  ingress {
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"] #For demo purposes
+    security_groups = [aws_security_group.alb.id]
   }
 
   egress {
@@ -154,36 +125,33 @@ resource "aws_security_group" "ec2_sg" {
   }
 
   tags = {
-    Name = "EC2_SG"
+    Name = "${var.project_name}-instance-sg"
   }
 }
 
-#create a Load Balancer
-resource "aws_lb" "main-lb" {
-  name               = "main-lb"
+resource "aws_lb" "main" {
+  name               = "${var.project_name}-alb"
   internal           = false
   load_balancer_type = "application"
-  security_groups    = [aws_security_group.alb_sg.id]
-  subnets            = [aws_subnet.public_subnet_1.id, aws_subnet.public_subnet_2.id, aws_subnet.public_subnet_3.id]
+  security_groups    = [aws_security_group.alb.id]
+  subnets            = aws_subnet.public[*].id
 
   enable_deletion_protection = false
 
-
   tags = {
-    Name = "Main-LB"
+    Name = "${var.project_name}-alb"
   }
 }
 
-#Create a Target Group for our Load Balancer
-resource "aws_lb_target_group" "web-tg" {
-  name        = "web-tg"
+resource "aws_lb_target_group" "web" {
+  name        = "${var.project_name}-web"
   target_type = "instance"
   port        = 80
   protocol    = "HTTP"
-  vpc_id      = aws_vpc.main_vpc.id
+  vpc_id      = aws_vpc.main.id
 
   health_check {
-    path                = "/" # Ensures ALB checks if the root page is accessible
+    path                = "/"
     interval            = 30
     protocol            = "HTTP"
     matcher             = "200"
@@ -193,65 +161,95 @@ resource "aws_lb_target_group" "web-tg" {
   }
 
   tags = {
-    Name = "Web-TG"
+    Name = "${var.project_name}-web-tg"
   }
 }
 
-#create Listening Port for Load Balancer
 resource "aws_lb_listener" "http" {
-  load_balancer_arn = aws_lb.main-lb.arn
+  load_balancer_arn = aws_lb.main.arn
   port              = 80
   protocol          = "HTTP"
 
   default_action {
     type             = "forward"
-    target_group_arn = aws_lb_target_group.web-tg.arn
+    target_group_arn = aws_lb_target_group.web.arn
   }
 }
 
-#Create EC2 launch template for ASG
-resource "aws_launch_template" "asg_lt" {
-  name_prefix   = "asg_lt"
-  image_id      = "ami-06e02ae7bdac6b938"
-  instance_type = "t2.micro"
-  key_name      = "webserver"
+resource "aws_launch_template" "web" {
+  name_prefix   = "${var.project_name}-web-"
+  image_id      = data.aws_ami.ubuntu.id
+  instance_type = var.instance_type
 
-  network_interfaces {
-    associate_public_ip_address = true
-    security_groups             = [aws_security_group.ec2_sg.id]
+  vpc_security_group_ids = [aws_security_group.instances.id]
+
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
   }
+
+  monitoring {
+    enabled = true
+  }
+
+  block_device_mappings {
+    device_name = data.aws_ami.ubuntu.root_device_name
+
+    ebs {
+      encrypted             = true
+      volume_size           = 8
+      volume_type           = "gp3"
+      delete_on_termination = true
+    }
+  }
+
+  user_data = base64encode(<<-USERDATA
+    #!/bin/bash
+    set -euxo pipefail
+    apt-get update -y
+    DEBIAN_FRONTEND=noninteractive apt-get install -y apache2
+    systemctl enable --now apache2
+    printf '<h1>High availability web app</h1><p>Served by %s</p>\n' "$(hostname)" > /var/www/html/index.html
+  USERDATA
+  )
 
   tag_specifications {
     resource_type = "instance"
 
     tags = {
-      Name = "ASG-Instance"
+      Name        = "${var.project_name}-web"
+      Environment = var.environment
     }
   }
 
-  user_data = base64encode(<<-EOF
-        #!/bin/bash
-        sudo apt update -y
-        sudo apt install apache2 -y
-        sudo systemctl start apache2
-        sudo systemctl enable apache2
-        echo "Welcome to the HA webapp" > /var/www/html/index.html
-        EOF
-  )
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
-#create Auto Scaling Group
-resource "aws_autoscaling_group" "main_asg" {
-  vpc_zone_identifier = [aws_subnet.public_subnet_1.id, aws_subnet.public_subnet_2.id, aws_subnet.public_subnet_3.id]
-  max_size            = "3"
-  min_size            = "2"
-  desired_capacity    = "2"
+resource "aws_autoscaling_group" "web" {
+  name                = "${var.project_name}-asg"
+  vpc_zone_identifier = aws_subnet.public[*].id
+  min_size            = var.min_size
+  max_size            = var.max_size
+  desired_capacity    = var.desired_capacity
+
+  health_check_type         = "ELB"
+  health_check_grace_period = 300
+  target_group_arns         = [aws_lb_target_group.web.arn]
 
   launch_template {
-    id      = aws_launch_template.asg_lt.id
-    version = "$Latest"
+    id      = aws_launch_template.web.id
+    version = aws_launch_template.web.latest_version
   }
 
-  target_group_arns = [aws_lb_target_group.web-tg.arn]
-}
+  tag {
+    key                 = "Environment"
+    value               = var.environment
+    propagate_at_launch = true
+  }
 
+  lifecycle {
+    create_before_destroy = true
+  }
+}
