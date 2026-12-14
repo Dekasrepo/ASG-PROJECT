@@ -1,0 +1,7 @@
+# Copy this file to backend.hcl and replace the bucket placeholder.
+# Create the S3 bucket first, enable versioning, and block all public access.
+bucket       = "REPLACE_WITH_YOUR_TERRAFORM_STATE_BUCKET"
+key          = "ha-web/terraform.tfstate"
+region       = "eu-west-3"
+encrypt      = true
+use_lockfile = true
